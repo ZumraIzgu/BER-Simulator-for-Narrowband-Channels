@@ -1,0 +1,184 @@
+%{This code aims to simulate a real-life like narrowband channel. To make it realistic, 
+% characteristics such as Doppler shift, flat fading, and multiple scattering 
+% path are considered as well. The final output graphs includes BER of the narrowband channel and 
+% a channel with just AWGN. Other graphs are considered as well for
+% visualization.
+clc;
+% SYSTEM PARAMETERS
+K = 20;                    % Number of scatterers
+fc = 2.4e9;                % Carrier frequency
+lambda = 3e8/fc;           % Wavelength
+vR = 50/3.6;               % Receiver velocity (50 km/h is transformed to m/s)
+fmax = vR/lambda;          % Maximum Doppler shift
+
+% COMMUNICATION PARAMETERS
+num_bits = 100000;         % Number of bits for BER simulation
+bit_duration = 1e-3;       % 1 ms per bit 
+total_time = num_bits * bit_duration;
+t_channel = linspace(0, total_time, 10000); 
+
+%-------%
+
+fprintf('Generating correlated fading channel...\n');
+H_channel = zeros(1, length(t_channel));
+for k = 1:K
+    alpha_k = unifrnd(-pi, pi);     % Random angle of arrival is generated.
+    psi_k = unifrnd(-pi, pi);       % Random phase is generated.
+    fD = fmax * cos(alpha_k);       % Doppler shift for this path is generated.
+    
+    H_channel = H_channel + (1/sqrt(K)) * exp(1j * (2*pi*fD*t_channel + psi_k));
+end
+
+% The below code is added to normalize the channel.
+H_channel = H_channel / sqrt(mean(abs(H_channel).^2));
+
+% BER SIMULATION
+fprintf('Running BER simulation...\n');
+EbN0_dB = 0:2:20;           % SNR range in dB
+BER_narrowband = zeros(size(EbN0_dB));
+BER_awgn_only = zeros(size(EbN0_dB));  % For AWGN-only simulation
+channel_estimation_error = 0.1; % Channel estimation error
+
+for snr_idx = 1:length(EbN0_dB)
+    tx_bits = randi([0 1], 1, num_bits);
+    tx_signal = 2*tx_bits - 1;  % BPSK modulation: For 0, we will have -1; for 1, we will have +1.
+    
+    rx_signal_narrowband = zeros(1, num_bits);
+    rx_signal_awgn = zeros(1, num_bits);  % For AWGN-only
+    
+    bit_errors_narrowband = 0;
+    bit_errors_awgn = 0;  %For AWGN-only
+    
+    EbN0_linear = 10^(EbN0_dB(snr_idx)/10);
+    noise_power = 1 / (2 * EbN0_linear);  
+    
+    for i = 1:num_bits
+        % NARROWBAND CHANNEL SIMULATION 
+        % Calculate proper time index for correlated fading
+        time_idx = round((i-1) * length(t_channel) / num_bits) + 1;
+        time_idx = min(time_idx, length(t_channel));
+        
+        channel_gain = H_channel(time_idx);
+        
+        %FLAT FADING 
+        faded_signal = tx_signal(i) * channel_gain;
+        
+        %AWGN
+        noise = sqrt(noise_power) * (randn(1) + 1j*randn(1));
+        rx_signal_narrowband(i) = faded_signal + noise;
+        
+        % Addition of channel estimation error (Because real systems aren't perfect.)
+        estimated_channel = channel_gain + channel_estimation_error * (randn(1) + 1j*randn(1));
+        
+        
+        decision_metric = real(rx_signal_narrowband(i) * conj(estimated_channel));
+        rx_bit = decision_metric > 0;
+        
+        % We will count bit errors
+        if rx_bit ~= tx_bits(i)
+            bit_errors_narrowband = bit_errors_narrowband + 1;
+        end
+        
+        % FOR AWGN-ONLY CHANNEL SIMULATION
+        % Simulate pure AWGN channel (no fading and other effects)
+        noise_awgn = sqrt(noise_power) * (randn(1) + 1j*randn(1));
+        rx_signal_awgn(i) = tx_signal(i) + noise_awgn;
+        
+        decision_metric_awgn = real(rx_signal_awgn(i));
+        rx_bit_awgn = decision_metric_awgn > 0;
+        
+        if rx_bit_awgn ~= tx_bits(i)
+            bit_errors_awgn = bit_errors_awgn + 1;
+        end
+    end
+    
+    BER_narrowband(snr_idx) = bit_errors_narrowband / num_bits;
+    BER_awgn_only(snr_idx) = bit_errors_awgn / num_bits;  
+    fprintf('SNR = %2d dB: Narrowband BER = %.6f, AWGN BER = %.6f\n', ...
+            EbN0_dB(snr_idx), BER_narrowband(snr_idx), BER_awgn_only(snr_idx));
+end
+
+theory_awgn = 0.5 * erfc(sqrt(10.^(EbN0_dB/10)));
+theory_rayleigh = 0.5 * (1 - sqrt(10.^(EbN0_dB/10) ./ (1 + 10.^(EbN0_dB/10))));
+
+
+figure('Position', [100, 100, 1400, 1000]);
+
+% Plot 1: MAIN BER COMPARISON (Narrowband vs AWGN)
+subplot(2,3,1);
+semilogy(EbN0_dB, BER_narrowband, 'bo-', 'LineWidth', 3, 'MarkerSize', 8, 'MarkerFaceColor', 'b');
+hold on;
+semilogy(EbN0_dB, BER_awgn_only, 'rs-', 'LineWidth', 3, 'MarkerSize', 8, 'MarkerFaceColor', 'r');
+semilogy(EbN0_dB, theory_awgn, 'k--', 'LineWidth', 2);
+semilogy(EbN0_dB, theory_rayleigh, 'g--', 'LineWidth', 2);
+title('BER Performance: Narrowband vs AWGN Channels', 'FontSize', 12, 'FontWeight', 'bold');
+xlabel('E_b/N_0 (dB)');
+ylabel('Bit Error Rate (BER)');
+legend('Simulated Narrowband', 'Simulated AWGN-only', 'Theoretical AWGN', 'Theoretical Rayleigh', ...
+       'Location', 'southwest');
+grid on;
+ylim([1e-5, 1]);
+
+% Plot 2: Channel Magnitude (Flat Fading)
+subplot(2,3,2);
+plot(t_channel, abs(H_channel), 'b', 'LineWidth', 1.5);
+title('Narrowband Channel - Magnitude');
+xlabel('Time (s)');
+ylabel('|H(t)|');
+grid on;
+xlim([0, 1]); % Show first second for clarity
+
+% Plot 3: Channel Phase
+subplot(2,3,3);
+plot(t_channel, angle(H_channel), 'r', 'LineWidth', 1.5);
+title('Channel Phase Variations');
+xlabel('Time (s)');
+ylabel('∠H(t) (rad)');
+grid on;
+xlim([0, 1]);
+
+% Plot 4: Doppler Spectrum
+subplot(2,3,4);
+[f_doppler, P_doppler] = compute_doppler_spectrum(H_channel, t_channel);
+plot(f_doppler, P_doppler, 'g', 'LineWidth', 2);
+title('Doppler Power Spectrum');
+xlabel('Doppler Frequency (Hz)');
+ylabel('Power Spectral Density');
+xlim([-fmax*1.2, fmax*1.2]);
+grid on;
+
+% Plot 5: Channel Magnitude Distribution
+subplot(2,3,5);
+[counts, centers] = hist(abs(H_channel), 50);
+pdf_measured = counts / (sum(counts) * (centers(2)-centers(1)));
+bar(centers, pdf_measured, 'FaceAlpha', 0.7, 'FaceColor', 'blue');
+hold on;
+z = linspace(0, max(centers), 100);
+pdf_rayleigh = (2*z) .* exp(-(z.^2));
+plot(z, pdf_rayleigh, 'r', 'LineWidth', 2);
+title('Channel Magnitude Distribution');
+xlabel('|H(t)|');
+ylabel('Probability Density');
+legend('Measured', 'Theoretical Rayleigh');
+grid on;
+
+
+% FINAL RESULTS
+fprintf('\n=== SIMULATION SUMMARY ===\n');
+fprintf('Number of bits: %d\n', num_bits);
+fprintf('Number of scatterers: %d\n', K);
+fprintf('Carrier frequency: %.1f GHz\n', fc/1e9);
+fprintf('Mobile speed: %.1f km/h\n', vR*3.6);
+fprintf('Maximum Doppler: %.2f Hz\n', fmax);
+fprintf('Channel estimation error: %.1f%%\n', channel_estimation_error*100);
+
+
+function [f, P] = compute_doppler_spectrum(H, t)
+    % Compute Doppler power spectral density
+    Fs = 1/(t(2)-t(1));  % Sampling frequency
+    N = length(H);
+    f = (-N/2:N/2-1) * Fs/N;
+   
+    H_fft = fftshift(fft(H));
+    P = abs(H_fft).^2 / (N*Fs);
+end
